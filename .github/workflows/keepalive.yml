@@ -1,11 +1,12 @@
 name: sandbox-keepalive
 
-# 目的：定时从 GitHub 云端访问沙箱的公网入口，避免沙箱因长时间无外部访问被平台回收；
-#      沙箱若已被回收，这次外部访问也可能触发平台重新拉起。
+# 目的：从 GitHub 云端定时访问沙箱的公网入口。
+#  1) 防止沙箱因长时间无外部访问被平台回收；
+#  2) 沙箱若已被回收，这次外部访问也可能触发平台重新拉起。
 
 on:
   schedule:
-    - cron: '*/10 * * * *'      # 每 10 分钟（GitHub 最短 5 分钟，且高峰期可能延迟）
+    - cron: '*/10 * * * *'      # 每 10 分钟（GitHub 最短 5 分钟，高峰期可能延迟）
   workflow_dispatch:            # 支持手动触发
 
 permissions: {}
@@ -17,22 +18,34 @@ concurrency:
 jobs:
   ping:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - name: Ping sandbox public endpoint
         env:
-          # 可在仓库 Settings -> Variables 里用 WAKE_TARGETS 覆盖（逗号分隔多个地址）
+          # 可用仓库 Variables 里的 WAKE_TARGETS 覆盖（逗号分隔多个地址）
           TARGETS: ${{ vars.WAKE_TARGETS }}
         run: |
           set -u
           urls="${TARGETS:-https://a8b2a2c08494ed4d4.app.workbuddy.host/login}"
           echo "targets: $urls"
           IFS=',' read -ra arr <<< "$urls"
+          overall=0
           for raw in "${arr[@]}"; do
             u="$(echo "$raw" | xargs)"
             [ -z "$u" ] && continue
-            code="$(curl -sS -o /dev/null -m 20 -w '%{http_code}' -A 'github-actions-sandbox-keepalive' "$u" 2>/dev/null || echo ERR)"
-            echo "$(date -u '+%F %T UTC')  $u  ->  HTTP $code"
+            ok=0
+            for attempt in 1 2 3; do
+              code="$(curl -sS -o /dev/null -m 25 -w '%{http_code}' -A 'github-actions-sandbox-keepalive' "$u" 2>/dev/null || echo ERR)"
+              echo "$(date -u '+%F %T UTC')  attempt $attempt  $u  ->  HTTP $code"
+              case "$code" in 200|301|302|303|401) ok=1; break;; esac
+              sleep 45
+            done
+            if [ "$ok" != "1" ]; then
+              echo "::warning::$u unreachable after 3 attempts"
+              overall=1
+            fi
           done
-          # 始终成功退出，避免目标不可达时 GitHub 反复发失败邮件；结果看日志即可
-          exit 0
+          if [ "$overall" != "0" ]; then
+            echo "::error::sandbox endpoint unreachable - 沙箱可能已被回收（或用时较长的重建）"
+            exit 1
+          fi
