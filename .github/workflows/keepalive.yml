@@ -6,7 +6,7 @@ name: sandbox-keepalive
 
 on:
   schedule:
-    - cron: '*/10 * * * *'      # 每 10 分钟（GitHub 最短 5 分钟，高峰期可能延迟）
+    - cron: '*/5 * * * *'      # 每 10 分钟（GitHub 最短 5 分钟，高峰期可能延迟）
   workflow_dispatch:            # 支持手动触发
 
 permissions: {}
